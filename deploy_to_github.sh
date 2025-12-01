@@ -22,12 +22,13 @@ COMMIT_MSG="Initial commit: Face Recognition System v2.0 - Advanced face recogni
 echo "💾 Commit yapılıyor..."
 git commit -m "$COMMIT_MSG"
 
-# Remote ekle (eğer yoksa)
+# Remote ekle/güncelle
 if ! git remote | grep -q origin; then
     echo "🔗 Remote repository ekleniyor..."
     git remote add origin https://github.com/xenowxw/facedetection.git
 else
-    echo "✅ Remote repository zaten var"
+    echo "🔄 Remote repository güncelleniyor..."
+    git remote set-url origin https://github.com/xenowxw/facedetection.git
 fi
 
 # Branch'i main yap
