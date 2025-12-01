@@ -1,0 +1,8 @@
+opencv-contrib-python==4.9.0.80
+numpy<2
+Pillow
+deepface
+tf-keras
+mediapipe
+protobuf>=4.25.3,<5
+pyzbar
