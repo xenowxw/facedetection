@@ -2,7 +2,8 @@ opencv-contrib-python==4.9.0.80
 numpy<2
 Pillow
 deepface
-tf-keras
+tensorflow==2.13.0
+keras==2.13.1
 mediapipe
 protobuf>=4.25.3,<5
 pyzbar

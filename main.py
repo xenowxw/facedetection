@@ -29,18 +29,18 @@ except ImportError:
 FACES_DIR = "faces"
 TRAINER_FILE = "trainer.yml"
 CASCADE_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-UNKNOWN_THRESHOLD = 50  # LBPH: Lower is better. > 50 is likely unknown. (Çok katı threshold - üst düzey tanıma)
+UNKNOWN_THRESHOLD = 70  # LBPH: Lower is better. > 70 is likely unknown. (Esnek threshold - farklı mesafelerde çalışır)
 
 class FaceApp:
     def __init__(self):
         print("Initializing FaceApp...")
-        # LBPH parametreleri optimize edildi - daha iyi tanıma için
+        # LBPH parametreleri optimize edildi - farklı mesafelerde çalışması için
         self.recognizer = cv2.face.LBPHFaceRecognizer_create(
-            radius=1,           # Daha hassas
-            neighbors=8,         # Daha fazla komşu
-            grid_x=8,           # Daha fazla grid
-            grid_y=8,           # Daha fazla grid
-            threshold=50        # Katı threshold
+            radius=1,           # Hassas
+            neighbors=8,         # Fazla komşu
+            grid_x=8,           # Fazla grid
+            grid_y=8,           # Fazla grid
+            threshold=70        # Esnek threshold - farklı mesafelerde çalışır
         )
         self.face_cascade = cv2.CascadeClassifier(CASCADE_PATH)
         
@@ -49,6 +49,11 @@ class FaceApp:
         
         print("Opening Camera...")
         self.cam = cv2.VideoCapture(0)
+        # Optimize camera settings for performance
+        self.cam.set(cv2.CAP_PROP_FRAME_WIDTH, 640)   # Lower resolution = faster
+        self.cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self.cam.set(cv2.CAP_PROP_FPS, 30)            # Limit FPS
+        self.cam.set(cv2.CAP_PROP_BUFFERSIZE, 1)      # Reduce buffer lag
         if not self.cam.isOpened():
             print("Error: Could not open video source.")
         else:
@@ -107,11 +112,14 @@ class FaceApp:
     def load_deepface(self):
         try:
             print("Loading Emotion AI in background...")
-            # Fix TensorFlow __version__ issue for tensorflow-macos
+            # Fix TensorFlow/Keras compatibility for DeepFace
+            import os
+            os.environ["TF_USE_LEGACY_KERAS"] = "1"
+            
             try:
                 import tensorflow as tf
                 if not hasattr(tf, '__version__'):
-                    tf.__version__ = '2.15.0'  # Set version manually
+                    tf.__version__ = '2.13.0'  # Set version manually
             except:
                 pass
             
@@ -282,6 +290,54 @@ class FaceApp:
         finally:
             self.is_analyzing_demo = False
 
+    def is_real_face(self, gray_roi, x, y, w, h):
+        """
+        Gerçek bir yüz mü kontrol et - perde, duvar gibi şeyleri filtrele
+        """
+        # 1. Göz algılama kontrolü - gerçek yüzlerde göz olmalı
+        eyes = self.eye_cascade.detectMultiScale(gray_roi, scaleFactor=1.1, minNeighbors=3, minSize=(10, 10))
+        
+        # En az 1 göz bulunmalı (gözlük varsa 2 göz, yoksa da 1-2 göz)
+        if len(eyes) == 0:
+            return False
+        
+        # 2. Yüz oran kontrolü - insan yüzü belirli oranlara sahiptir
+        # Genişlik/yükseklik oranı genelde 0.6-0.8 arası
+        aspect_ratio = w / h if h > 0 else 0
+        if aspect_ratio < 0.5 or aspect_ratio > 1.2:
+            return False  # Çok dar veya çok geniş - muhtemelen yüz değil
+        
+        # 3. Göz pozisyon kontrolü - gözler yüzün üst yarısında olmalı
+        valid_eyes = 0
+        for (ex, ey, ew, eh) in eyes:
+            # Göz yüzün üst %60'ında olmalı
+            eye_y_ratio = ey / h if h > 0 else 1
+            if eye_y_ratio < 0.6:
+                valid_eyes += 1
+        
+        # En az 1 geçerli göz olmalı
+        if valid_eyes == 0:
+            return False
+        
+        # 4. Yüz boyutu kontrolü - çok küçük veya çok büyük değil
+        face_area = w * h
+        if face_area < 400:  # Çok küçük (20x20)
+            return False
+        if face_area > 250000:  # Çok büyük (500x500)
+            return False
+        
+        # 5. Yüz merkezi kontrolü - gözler yüzün ortasında olmalı
+        if len(eyes) >= 2:
+            # İki göz arası mesafe kontrolü
+            eye1_x = eyes[0][0] + eyes[0][2] // 2
+            eye2_x = eyes[1][0] + eyes[1][2] // 2
+            eye_distance = abs(eye1_x - eye2_x)
+            # Gözler arası mesafe yüz genişliğinin %20-50'si arasında olmalı
+            if eye_distance < w * 0.15 or eye_distance > w * 0.6:
+                return False
+        
+        return True  # Tüm kontroller geçti - gerçek yüz
+    
     def detect_glasses_mask(self, gray_roi):
         # Simple detection: look for rectangular patterns or eye region analysis
         eyes = self.eye_cascade.detectMultiScale(gray_roi, scaleFactor=1.1, minNeighbors=3)
@@ -397,13 +453,15 @@ class FaceApp:
         y_offset = 20
         cv2.putText(img, f"ID: {label}", (x + w + 10, y + y_offset), font, 0.6, color, 1)
         y_offset += 25
-        cv2.putText(img, f"EMOTION: {emotion.upper()}", (x + w + 10, y + y_offset), font, 0.4, (200, 200, 200), 1)
+        # Açık yeşil renk (BGR format: 0, 255, 150)
+        light_green = (0, 255, 150)
+        cv2.putText(img, f"EMOTION: {emotion.upper()}", (x + w + 10, y + y_offset), font, 0.4, light_green, 1)
         if age:
             y_offset += 20
-            cv2.putText(img, f"AGE: {age}", (x + w + 10, y + y_offset), font, 0.4, (200, 200, 200), 1)
+            cv2.putText(img, f"AGE: {age}", (x + w + 10, y + y_offset), font, 0.4, light_green, 1)
         if gender:
             y_offset += 20
-            cv2.putText(img, f"GENDER: {gender.upper()}", (x + w + 10, y + y_offset), font, 0.4, (200, 200, 200), 1)
+            cv2.putText(img, f"GENDER: {gender.upper()}", (x + w + 10, y + y_offset), font, 0.4, light_green, 1)
         if glasses:
             y_offset += 20
             cv2.putText(img, f"{glasses}", (x + w + 10, y + y_offset), font, 0.4, (200, 200, 200), 1)
@@ -458,6 +516,13 @@ class FaceApp:
 
     def run(self):
         frame_count = 0
+        motion_detected = False  # Cache motion detection
+        last_hand_frame = 0
+        last_motion_frame = 0
+        self._last_faces = []  # Initialize face cache
+        self._last_label = {}   # Initialize label cache
+        self._last_glasses = {} # Initialize glasses cache
+        
         while True:
             ret, frame = self.cam.read()
             if not ret:
@@ -467,23 +532,27 @@ class FaceApp:
             frame_count += 1
             self.animation_offset += 5
             
-            # Convert to RGB for MediaPipe
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            # Skip frames for better performance (process every 2nd frame)
+            process_frame = (frame_count % 2 == 0)
+            
+            # Convert to grayscale (always needed for face detection)
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             
-            # Color Detection (every 30 frames)
-            if frame_count % 30 == 0:
+            # Color Detection (every 60 frames - less frequent)
+            if frame_count % 60 == 0:
                 dominant_color = self.detect_dominant_color(frame)
                 self.color_history.append(dominant_color)
             
-            # Motion Detection
-            mask = self.bg_subtractor.apply(frame)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5,5), np.uint8))
-            motion_contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            motion_detected = any(cv2.contourArea(c) > 1000 for c in motion_contours)
+            # Motion Detection (every 10 frames - less frequent)
+            if frame_count - last_motion_frame >= 10:
+                mask = self.bg_subtractor.apply(frame)
+                mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5,5), np.uint8))
+                motion_contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                motion_detected = any(cv2.contourArea(c) > 1000 for c in motion_contours)
+                last_motion_frame = frame_count
             
-            # QR/Barcode Detection
-            if QR_AVAILABLE and frame_count % 20 == 0:
+            # QR/Barcode Detection (every 30 frames - less frequent)
+            if QR_AVAILABLE and frame_count % 30 == 0:
                 barcodes = pyzbar.decode(frame)
                 for barcode in barcodes:
                     barcode_data = barcode.data.decode('utf-8')
@@ -496,35 +565,35 @@ class FaceApp:
                                   (pts[0][0], pts[0][1] - 10), 
                                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 2)
             
-            # Pose Detection - DISABLED to avoid face region interference
-            # (Pose landmarks can overlap with face, causing unwanted drawings)
-            
-            # Hand Tracking (excluding face regions)
-            if MEDIAPIPE_AVAILABLE and self.hands:
-                # Get face regions first to avoid drawing hands over faces
-                face_regions = []
-                temp_faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(30, 30))
-                for (fx, fy, fw, fh) in temp_faces:
-                    face_regions.append((fx, fy, fw, fh))
+            # Hand Tracking (every 5 frames - much less frequent for performance)
+            if MEDIAPIPE_AVAILABLE and self.hands and (frame_count - last_hand_frame >= 5):
+                # Convert to RGB only when needed
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                
+                # Quick face detection for hand exclusion (simplified)
+                temp_faces = self.face_cascade.detectMultiScale(
+                    gray, 
+                    scaleFactor=1.2, 
+                    minNeighbors=4, 
+                    minSize=(40, 40)
+                )
+                face_regions = [(fx, fy, fw, fh) for (fx, fy, fw, fh) in temp_faces]
                 
                 hand_results = self.hands.process(frame_rgb)
                 if hand_results.multi_hand_landmarks:
                     h_frame, w_frame, c = frame.shape
                     for hand_landmarks in hand_results.multi_hand_landmarks:
-                        # Check if hand wrist is in face region
                         wrist = hand_landmarks.landmark[0]
                         wx = int(wrist.x * w_frame)
                         wy = int(wrist.y * h_frame)
                         
                         in_face_region = False
                         for fx, fy, fw, fh in face_regions:
-                            # Expand face region slightly to avoid nearby drawings
                             margin = 50
                             if fx - margin <= wx <= fx + fw + margin and fy - margin <= wy <= fy + fh + margin:
                                 in_face_region = True
                                 break
                         
-                        # Only draw hand if not in face region
                         if not in_face_region:
                             self.mp_draw.draw_landmarks(
                                 frame, 
@@ -536,74 +605,117 @@ class FaceApp:
                             
                             gesture = self.detect_gesture(hand_landmarks)
                             cv2.putText(frame, f"DETECTED: {gesture}", (wx - 50, wy - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+                
+                last_hand_frame = frame_count
 
-            # Face Detection
-            faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(30, 30))
+            # Optimized Face Detection - Single pass with better parameters
+            if process_frame:
+                faces = self.face_cascade.detectMultiScale(
+                    gray, 
+                    scaleFactor=1.2,      # Balanced sensitivity
+                    minNeighbors=5,        # Good balance
+                    minSize=(40, 40),      # Reasonable minimum
+                    maxSize=(400, 400)     # Reasonable maximum
+                )
+                
+                # Simple deduplication (only if multiple faces)
+                if len(faces) > 1:
+                    faces_clean = []
+                    for i, (x1, y1, w1, h1) in enumerate(faces):
+                        is_duplicate = False
+                        for j, (x2, y2, w2, h2) in enumerate(faces):
+                            if i != j:
+                                cx1, cy1 = x1 + w1//2, y1 + h1//2
+                                cx2, cy2 = x2 + w2//2, y2 + h2//2
+                                distance = ((cx1-cx2)**2 + (cy1-cy2)**2)**0.5
+                                if distance < min(w1, h1, w2, h2) * 0.5:
+                                    if w1*h1 < w2*h2:
+                                        is_duplicate = True
+                                        break
+                        if not is_duplicate:
+                            faces_clean.append((x1, y1, w1, h1))
+                    faces = faces_clean if faces_clean else faces
+            else:
+                # Use previous frame's faces (skip detection this frame)
+                faces = self._last_faces
 
+            # Cache faces for next frame
+            self._last_faces = faces
+            
             for (x, y, w, h) in faces:
                 roi_gray = gray[y:y+h, x:x+w]
                 roi_color = frame[y:y+h, x:x+w]
                 
+                # Gerçek yüz kontrolü - perde, duvar gibi şeyleri filtrele (only on processed frames)
+                if process_frame and not self.is_real_face(roi_gray, x, y, w, h):
+                    continue  # Gerçek yüz değil, atla
+                
                 label = "UNKNOWN"
                 confidence = 100
                 
-                try:
-                    if self.names and len(self.names) > 0: 
-                        # Histogram eşitleme ile daha iyi tanıma
-                        roi_gray_enhanced = cv2.equalizeHist(roi_gray)
-                        id_, confidence = self.recognizer.predict(roi_gray_enhanced)
-                        
-                        # Çok katı threshold - kimseyi birbirine benzetmesin
-                        # Eğer sadece bir kişi varsa, threshold'u çok daha katı yap
-                        if len(self.names) == 1:
-                            threshold = 35  # Çok katı - tek kişi varsa
-                        elif len(self.names) == 2:
-                            threshold = 45  # Katı - 2 kişi varsa
-                        else:
-                            threshold = UNKNOWN_THRESHOLD  # Normal - 3+ kişi varsa
-                        
-                        if confidence < threshold:
-                            name = self.names.get(id_, "UNKNOWN")
-                            # Ekstra kontrol: confidence çok düşükse bile unknown göster
-                            if confidence < 30:  # Çok yüksek güven gerekli
+                # Face recognition (only on processed frames)
+                if process_frame:
+                    try:
+                        if self.names and len(self.names) > 0: 
+                            # Histogram eşitleme ile daha iyi tanıma
+                            roi_gray_enhanced = cv2.equalizeHist(roi_gray)
+                            id_, confidence = self.recognizer.predict(roi_gray_enhanced)
+                            
+                            # Esnek threshold - farklı mesafelerde çalışır
+                            if len(self.names) == 1:
+                                threshold = 60
+                            elif len(self.names) == 2:
+                                threshold = 65
+                            else:
+                                threshold = UNKNOWN_THRESHOLD
+                            
+                            if confidence < threshold:
+                                name = self.names.get(id_, "UNKNOWN")
                                 label = f"{name}"
-                                self.unknown_counter = 0 
+                                self.unknown_counter = 0
                             else:
                                 label = "UNKNOWN"
                                 self.unknown_counter += 1
                         else:
                             label = "UNKNOWN"
                             self.unknown_counter += 1
-                    else:
+
+                    except Exception:
                         label = "UNKNOWN"
                         self.unknown_counter += 1
+                else:
+                    # Use cached label from previous frame
+                    label = self._last_label.get((x, y, w, h), "UNKNOWN")
 
-                except Exception:
-                    label = "UNKNOWN"
-                    self.unknown_counter += 1
-
-                # Emotion Detection
-                if frame_count % 10 == 0 and not self.is_analyzing_emotion:
+                # Emotion Detection (less frequent - every 15 frames)
+                if frame_count % 15 == 0 and not self.is_analyzing_emotion and process_frame:
                     self.is_analyzing_emotion = True
                     roi_copy = roi_color.copy()
                     threading.Thread(target=self.analyze_emotion, args=(roi_copy,)).start()
 
-                # Demographics Detection
-                if frame_count % 30 == 0 and not self.is_analyzing_demo:
+                # Demographics Detection (less frequent - every 45 frames)
+                if frame_count % 45 == 0 and not self.is_analyzing_demo and process_frame:
                     roi_copy = roi_color.copy()
                     threading.Thread(target=self.analyze_demographics, args=(roi_copy,)).start()
 
-                # Glasses Detection
-                glasses_info = self.detect_glasses_mask(roi_gray)
+                # Glasses Detection (only on processed frames, less frequent)
+                glasses_info = ""
+                if process_frame and frame_count % 20 == 0:
+                    glasses_info = self.detect_glasses_mask(roi_gray)
+                else:
+                    glasses_info = self._last_glasses.get((x, y, w, h), "")
 
-                # Draw Sci-Fi UI (KARE KORUNUYOR)
-                # Neon açık mavi renk tanınan kişiler için (BGR format: 200,255,255 = neon açık mavi)
-                neon_light_blue = (200, 255, 255)  # Neon açık mavi
-                color = neon_light_blue if label != "UNKNOWN" else (0, 0, 255)  # Neon mavi = tanınan, Kırmızı = bilinmeyen
+                # Draw Sci-Fi UI (always draw for smooth display)
+                neon_light_blue = (200, 255, 255)
+                color = neon_light_blue if label != "UNKNOWN" else (0, 0, 255)
                 self.draw_scifi_ui(frame, x, y, w, h, color, label, self.current_emotion, 
                                  self.current_age, self.current_gender, glasses_info)
 
-                if label == "UNKNOWN" and self.unknown_counter > 30: 
+                # Cache label and glasses for next frame
+                self._last_label[(x, y, w, h)] = label
+                self._last_glasses[(x, y, w, h)] = glasses_info
+
+                if label == "UNKNOWN" and self.unknown_counter > 30 and process_frame: 
                     self.handle_unknown(roi_gray)
                     break 
 
@@ -616,9 +728,21 @@ class FaceApp:
                 cv2.putText(frame, f"COLOR: {self.color_history[-1]}", (10, info_y), 
                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
 
+            # En alta yazar ekle - Fedai Arda Güçman Tarafından Kodlanmıştır
+            h_frame, w_frame = frame.shape[:2]
+            light_green = (0, 255, 150)  # Açık yeşil (BGR)
+            credit_text = "Fedai Arda Güçman Tarafından Kodlanmıştır"
+            font_scale = 0.4
+            font_thickness = 1
+            (text_width, text_height), baseline = cv2.getTextSize(credit_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness)
+            text_x = (w_frame - text_width) // 2  # Ortala
+            text_y = h_frame - 10  # En alttan 10 piksel yukarı
+            cv2.putText(frame, credit_text, (text_x, text_y), cv2.FONT_HERSHEY_SIMPLEX, font_scale, light_green, font_thickness)
+            
             cv2.imshow('Face Recognition System v2.0', frame)
 
-            k = cv2.waitKey(10) & 0xff
+            # Faster key check (1ms wait)
+            k = cv2.waitKey(1) & 0xff
             if k == 27: # ESC
                 break
 
